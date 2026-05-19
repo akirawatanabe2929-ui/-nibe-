@@ -1,0 +1,1190 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,viewport-fit=cover" />
+  <title>英語物語ツール</title>
+
+  <!-- Content Security Policy -->
+  <!-- Babel standaloneがブラウザ内で eval を使うため 'unsafe-eval' は必須。
+       inline scriptは type="text/babel" で動かしているため 'unsafe-inline' は必須。
+       ただし connect-src を 'self' に絞ることで、たとえXSSが起きてもデータ送信を防ぐ。 -->
+  <meta http-equiv="Content-Security-Policy" content="
+    default-src 'self';
+    script-src 'self' https://unpkg.com 'unsafe-inline' 'unsafe-eval';
+    style-src 'self' 'unsafe-inline';
+    img-src 'self' data:;
+    font-src 'self';
+    connect-src 'self';
+    manifest-src 'self';
+    worker-src 'self';
+    base-uri 'self';
+    form-action 'none';
+    frame-ancestors 'none';
+    object-src 'none';
+  " />
+  <meta name="referrer" content="no-referrer" />
+
+  <!-- PWA -->
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <meta name="theme-color" content="#0f0c29" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="英物ツール" />
+
+  <style>
+    *,*::before,*::after { box-sizing: border-box; }
+    html, body, #root { margin:0; padding:0; height:100%; overscroll-behavior-y: contain; -webkit-tap-highlight-color: transparent; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Meiryo", sans-serif;
+      background: #0f0c29; color: #e0e0e0;
+      -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+    }
+    input, textarea, button { font-family: inherit; font-size: inherit; }
+    button { -webkit-appearance: none; appearance: none; cursor: pointer; }
+    input[type="text"], input[type="search"], input[type="number"], textarea { font-size: 16px; }
+    ::-webkit-scrollbar { width:6px; height:6px; }
+    ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius:3px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+
+    /* 起動中の表示 */
+    #boot {
+      position: fixed; inset: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: linear-gradient(135deg, #0f0c29 0%, #1a1a2e 40%, #16213e 100%);
+      color: #ffb74d;
+      font-size: 0.9rem; gap: 14px;
+      z-index: 1;
+    }
+    #boot .spinner {
+      width: 36px; height: 36px;
+      border: 3px solid rgba(255,183,77,0.2);
+      border-top-color: #ffb74d;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #boot.fade { opacity: 0; transition: opacity 0.3s; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <div id="boot">
+    <div class="spinner"></div>
+    <div>読み込み中…</div>
+  </div>
+  <div id="root"></div>
+
+  <!-- React + Babel standalone (オフラインキャッシュ対象)
+       SRI (Subresource Integrity) を使うとCDN改ざんから守れます。
+       詳細は README の「SRIの追加方法」を参照してください。
+       ハッシュを設定する場合は ↓ の `data-sri-todo` 属性を `integrity="sha384-..."` に置換してください。
+  -->
+  <script crossorigin="anonymous" referrerpolicy="no-referrer"
+    src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"
+    data-sri-todo="set-integrity-here"></script>
+  <script crossorigin="anonymous" referrerpolicy="no-referrer"
+    src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"
+    data-sri-todo="set-integrity-here"></script>
+  <script crossorigin="anonymous" referrerpolicy="no-referrer"
+    src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"
+    data-sri-todo="set-integrity-here"></script>
+
+  <script type="text/babel" data-presets="react" data-type="module">
+    const { useState, useMemo, useRef, useEffect } = React;
+
+    /* =====================================================
+     *  Storage helper
+     * ===================================================== */
+    const storage = {
+      get(key, fallback = null) {
+        try {
+          const v = localStorage.getItem(key);
+          return v == null ? fallback : JSON.parse(v);
+        } catch { return fallback; }
+      },
+      set(key, value) {
+        try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+      },
+    };
+
+    function copyText(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        return navigator.clipboard.writeText(text).then(() => true, () => fallbackCopy(text));
+      }
+      return Promise.resolve(fallbackCopy(text));
+    }
+    function fallbackCopy(text) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text; ta.style.position = "fixed"; ta.style.left = "-9999px";
+        ta.setAttribute("readonly", "");
+        document.body.appendChild(ta); ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        return ok;
+      } catch { return false; }
+    }
+
+    /* =====================================================
+     *  Constants
+     * ===================================================== */
+    const RARE_MAP = { 1:"N", 2:"R", 3:"CR", 4:"ZR", 5:"MZR", 6:"伝説" };
+    const RARE_COLORS = { 1:"#78909c", 2:"#43a047", 3:"#1e88e5", 4:"#8e24aa", 5:"#e53935", 6:"#ff6f00" };
+    const RARE_BG = { 1:"#263238", 2:"#1b3a1b", 3:"#0d2744", 4:"#2a0845", 5:"#3c0a0a", 6:"#3e1c00" };
+    const RARE_BORDER = { 1:"#546e7a", 2:"#388e3c", 3:"#1976d2", 4:"#7b1fa2", 5:"#d32f2f", 6:"#ef6c00" };
+
+    const fixNum = (v) => {
+      const n = parseInt(v, 10);
+      return isNaN(n) ? "1" : String(n);
+    };
+
+    /* =====================================================
+     *  Encryption: AES-GCM password unlock
+     *  ファイル形式: [magic 4byte "EIG1"][salt 16byte][iv 12byte][ciphertext]
+     * ===================================================== */
+    const PWD_SESSION_KEY = "eigo:pwd";
+
+    async function deriveKey(password, salt) {
+      const enc = new TextEncoder();
+      const baseKey = await crypto.subtle.importKey(
+        "raw", enc.encode(password), { name: "PBKDF2" }, false, ["deriveKey"]
+      );
+      return await crypto.subtle.deriveKey(
+        { name: "PBKDF2", salt, iterations: 200000, hash: "SHA-256" },
+        baseKey,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["decrypt"]
+      );
+    }
+
+    async function decryptFile(buffer, password) {
+      const view = new Uint8Array(buffer);
+      const magic = new TextDecoder().decode(view.slice(0, 4));
+      if (magic !== "EIG1") throw new Error("不正なフォーマット");
+      const salt = view.slice(4, 20);
+      const iv = view.slice(20, 32);
+      const ct = view.slice(32);
+      const key = await deriveKey(password, salt);
+      const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+      return JSON.parse(new TextDecoder().decode(plain));
+    }
+
+    // 起動時に .enc が存在するか確認 (1回だけfetchして結果をPromiseキャッシュ)
+    let _hasEncCache = null;
+    function hasEncryptedData() {
+      if (_hasEncCache) return _hasEncCache;
+      _hasEncCache = fetch("./cards.json.enc", { method: "HEAD" })
+        .then(r => r.ok)
+        .catch(() => false);
+      return _hasEncCache;
+    }
+
+    // 復号済みデータのメモリキャッシュ
+    const _decrypted = { mainRaw: null, yuruObj: null };
+
+    async function loadAndDecrypt(filename, password) {
+      const res = await fetch(filename);
+      if (!res.ok) throw new Error(filename + " が読めません");
+      const buf = await res.arrayBuffer();
+      return await decryptFile(buf, password);
+    }
+
+    async function unlockAll(password) {
+      // 両方とも復号できればパスワード正解
+      const [main, yuru] = await Promise.all([
+        loadAndDecrypt("./cards.json.enc", password),
+        loadAndDecrypt("./cards-yuru.json.enc", password),
+      ]);
+      _decrypted.mainRaw = main;
+      _decrypted.yuruObj = yuru;
+    }
+
+    /* =====================================================
+     *  Card data loader
+     * ===================================================== */
+    function useCardData(unlocked) {
+      const [data, setData] = useState({ cards: null, map: null, error: null });
+      useEffect(() => {
+        if (!unlocked) return;
+        let cancelled = false;
+        const loadRaw = async () => {
+          if (_decrypted.mainRaw) return _decrypted.mainRaw;
+          // 平文モード (ファイルが暗号化されていない場合のフォールバック)
+          const r = await fetch("./cards.json");
+          if (!r.ok) throw new Error("cards.json not found");
+          return await r.json();
+        };
+        loadRaw()
+          .then((raw) => {
+            if (cancelled) return;
+            const cards = raw.map(([id, name, rank, rare, hp, str, nsName, nsDetail, needCount]) => ({
+              id, name, rank, rare,
+              hp: fixNum(hp), str: fixNum(str),
+              nsName: nsName || "",
+              nsDetail: nsDetail || "",
+              needCount: String(needCount ?? ""),
+            }));
+            const map = {};
+            cards.forEach((c) => { map[c.id] = c; });
+            setData({ cards, map, error: null });
+          })
+          .catch((e) => { if (!cancelled) setData({ cards: null, map: null, error: e.message }); });
+        return () => { cancelled = true; };
+      }, [unlocked]);
+      return data;
+    }
+
+    /* =====================================================
+     *  CardSearch component
+     * ===================================================== */
+    const SEARCH_KEY = "cardSearch:collected";
+
+    function CardSearch({ cards }) {
+      const [query, setQuery] = useState("");
+      const [collected, setCollected] = useState(() => storage.get(SEARCH_KEY, []));
+      const [copiedRow, setCopiedRow] = useState(null);
+      const [copiedAll, setCopiedAll] = useState(false);
+      const inputRef = useRef(null);
+      const bottomRef = useRef(null);
+
+      useEffect(() => { storage.set(SEARCH_KEY, collected); }, [collected]);
+
+      const results = useMemo(() => {
+        if (!query.trim()) return [];
+        const q = query.trim().toLowerCase();
+        return cards.filter((c) => c.name.toLowerCase().includes(q));
+      }, [query, cards]);
+
+      const addId = (card) => {
+        setCollected((prev) => [...prev, card]);
+        setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
+      };
+      const removeAt = (i) => setCollected((p) => p.filter((_, idx) => idx !== i));
+      const clearAll = () => {
+        if (collected.length === 0) return;
+        if (!confirm(`収集リスト ${collected.length} 件を全てクリアしますか？`)) return;
+        setCollected([]);
+      };
+      const copyCollected = async () => {
+        if (collected.length === 0) return;
+        const text = collected.map((c) => c.id).join(", ");
+        const ok = await copyText(text);
+        if (ok) { setCopiedAll(true); setTimeout(() => setCopiedAll(false), 1500); }
+      };
+      const flashRow = (id) => { setCopiedRow(id); setTimeout(() => setCopiedRow(null), 600); };
+
+      return (
+        <div style={{ flex:1, minHeight:0, display:"flex", flexDirection:"column", color:"#e0e0e0" }}>
+          <div style={{
+            background: "linear-gradient(90deg, rgba(255,183,77,0.15) 0%, rgba(255,87,34,0.10) 100%)",
+            borderBottom: "1px solid rgba(255,183,77,0.2)",
+            padding: "16px 0 12px", textAlign: "center", flexShrink: 0,
+          }}>
+            <h1 style={{
+              margin:0, fontSize:"1.25rem", fontWeight:700,
+              background:"linear-gradient(90deg, #ffb74d, #ff8a65)",
+              WebkitBackgroundClip:"text", WebkitTextFillColor:"transparent",
+              letterSpacing:"0.04em",
+            }}>英語物語 カード検索</h1>
+            <p style={{ margin:"3px 0 0", fontSize:"0.72rem", color:"#90a4ae" }}>
+              全 {cards.length} 件 ・ 名前部分一致 → ID収集
+            </p>
+          </div>
+
+          <div style={{ flex:1, minHeight:0, overflowY:"auto", WebkitOverflowScrolling:"touch" }}>
+            <div style={{ maxWidth:680, width:"100%", margin:"0 auto", padding:"16px 14px 12px" }}>
+              <div style={{ position:"relative", marginBottom:12 }}>
+                <input
+                  ref={inputRef} type="search" value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="カード名を入力（例：伝説の）"
+                  autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+                  style={{
+                    width:"100%", padding:"12px 42px 12px 14px",
+                    border:"1px solid rgba(255,183,77,0.3)", borderRadius:10,
+                    background:"rgba(255,255,255,0.06)", color:"#fff", outline:"none",
+                  }}
+                />
+                {query && (
+                  <button onClick={() => { setQuery(""); inputRef.current?.focus(); }}
+                    aria-label="検索クリア"
+                    style={{
+                      position:"absolute", right:10, top:"50%", transform:"translateY(-50%)",
+                      background:"rgba(255,255,255,0.1)", border:"none", borderRadius:"50%",
+                      width:26, height:26, color:"#aaa", fontSize:"1rem",
+                      display:"flex", alignItems:"center", justifyContent:"center",
+                    }}>×</button>
+                )}
+              </div>
+
+              {query.trim() && (
+                <div style={{ fontSize:"0.78rem", color:"#b0bec5", marginBottom:8, padding:"0 2px" }}>
+                  {results.length > 0 ? `${results.length} 件ヒット` : "該当なし"}
+                </div>
+              )}
+
+              <div style={{ display:"flex", flexDirection:"column", gap:5 }}>
+                {results.slice(0, 300).map((card) => {
+                  const isFlash = copiedRow === card.id;
+                  return (
+                    <div key={card.id} style={{
+                      display:"grid", gridTemplateColumns:"auto 1fr auto auto",
+                      alignItems:"center", gap:8,
+                      padding:"9px 10px 9px 12px",
+                      background: isFlash ? "rgba(76,175,80,0.15)" : "rgba(255,255,255,0.03)",
+                      border: isFlash ? "1px solid rgba(76,175,80,0.35)" : "1px solid rgba(255,255,255,0.06)",
+                      borderRadius:8, transition:"all 0.15s",
+                    }}>
+                      <span style={{ fontWeight:700, fontSize:"0.85rem", color:"#ffb74d", fontVariantNumeric:"tabular-nums", minWidth:48 }}>
+                        #{card.id}
+                      </span>
+                      <span style={{
+                        fontSize:"0.88rem", color:"#eceff1", minWidth:0,
+                        overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap",
+                      }}>{card.name}</span>
+                      <span style={{
+                        fontSize:"0.7rem", fontWeight:700,
+                        color: RARE_COLORS[card.rare] || "#78909c",
+                        background: (RARE_COLORS[card.rare] || "#78909c") + "22",
+                        padding:"3px 7px", borderRadius:4,
+                        whiteSpace:"nowrap", textAlign:"center", minWidth:30,
+                      }}>{RARE_MAP[card.rare] || "?"}</span>
+                      <button onClick={() => { addId(card); flashRow(card.id); }}
+                        style={{
+                          background:"rgba(255,183,77,0.12)",
+                          border:"1px solid rgba(255,183,77,0.3)",
+                          borderRadius:6, padding:"6px 10px",
+                          color:"#ffcc80", fontSize:"0.72rem", fontWeight:600,
+                          whiteSpace:"nowrap",
+                        }}>+ ID</button>
+                    </div>
+                  );
+                })}
+                {results.length > 300 && (
+                  <div style={{ textAlign:"center", padding:10, color:"#78909c", fontSize:"0.78rem" }}>
+                    他 {results.length - 300} 件… 検索を絞り込んでください
+                  </div>
+                )}
+              </div>
+
+              {!query.trim() && collected.length === 0 && (
+                <div style={{ textAlign:"center", padding:"40px 16px", color:"#546e7a" }}>
+                  <div style={{ fontSize:"2.2rem", marginBottom:10, opacity:0.5 }}>🔍</div>
+                  <div style={{ fontSize:"0.85rem", lineHeight:1.7 }}>
+                    カード名の一部を入力すると<br/>部分一致でIDを検索できます<br/>
+                    <span style={{ fontSize:"0.74rem", color:"#455a64" }}>
+                      「+ ID」ボタンで下のリストに収集 → まとめてコピー
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div ref={bottomRef} style={{
+            background: "linear-gradient(0deg, #0f0c29 0%, rgba(15,12,41,0.97) 100%)",
+            borderTop: "1px solid rgba(255,183,77,0.2)",
+            padding: "10px 14px 12px", flexShrink: 0,
+          }}>
+            <div style={{ maxWidth:680, margin:"0 auto" }}>
+              <div style={{
+                display:"flex", alignItems:"center", justifyContent:"space-between",
+                marginBottom: collected.length > 0 ? 8 : 0,
+              }}>
+                <span style={{ fontSize:"0.78rem", color:"#90a4ae", fontWeight:600 }}>
+                  収集リスト（{collected.length}件）
+                </span>
+                <div style={{ display:"flex", gap:6 }}>
+                  {collected.length > 0 && (
+                    <>
+                      <button onClick={clearAll} style={{
+                        background:"rgba(255,255,255,0.06)", border:"1px solid rgba(255,255,255,0.1)",
+                        borderRadius:6, padding:"5px 10px",
+                        color:"#ef9a9a", fontSize:"0.7rem", fontWeight:600,
+                      }}>全クリア</button>
+                      <button onClick={copyCollected} style={{
+                        background: copiedAll ? "rgba(76,175,80,0.25)" : "rgba(255,183,77,0.15)",
+                        border: copiedAll ? "1px solid rgba(76,175,80,0.4)" : "1px solid rgba(255,183,77,0.3)",
+                        borderRadius:6, padding:"5px 12px",
+                        color: copiedAll ? "#a5d6a7" : "#ffcc80",
+                        fontSize:"0.7rem", fontWeight:600, transition:"all 0.2s",
+                      }}>{copiedAll ? "✓ コピー済" : "IDをコピー"}</button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {collected.length > 0 && (
+                <div style={{
+                  display:"flex", flexWrap:"wrap", gap:5,
+                  maxHeight:110, overflowY:"auto", padding:"6px 8px",
+                  background:"rgba(255,183,77,0.06)",
+                  border:"1px solid rgba(255,183,77,0.15)",
+                  borderRadius:8,
+                }}>
+                  {collected.map((card, idx) => (
+                    <div key={idx} style={{
+                      display:"inline-flex", alignItems:"center", gap:4,
+                      background:"rgba(255,183,77,0.1)",
+                      border:"1px solid rgba(255,183,77,0.2)",
+                      borderRadius:5, padding:"3px 4px 3px 8px",
+                      fontSize:"0.74rem", color:"#ffcc80",
+                    }}>
+                      <span style={{ fontWeight:700, fontVariantNumeric:"tabular-nums" }}>{card.id}</span>
+                      <span style={{
+                        color:"#90a4ae", fontSize:"0.66rem", maxWidth:80,
+                        overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap",
+                      }}>{card.name}</span>
+                      <button onClick={() => removeAt(idx)} aria-label="削除" style={{
+                        background:"none", border:"none", color:"#78909c",
+                        fontSize:"0.85rem", padding:"0 2px", lineHeight:1,
+                      }}>×</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {collected.length === 0 && (
+                <div style={{
+                  textAlign:"center", padding:"4px 0",
+                  color:"#455a64", fontSize:"0.72rem",
+                }}>
+                  「+ ID」を押すとここにIDが蓄積されます
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    /* =====================================================
+     *  PartyViewer component
+     * ===================================================== */
+    const PARTY_KEY = "partyViewer:input";
+
+    const slotBase = {
+      width:"100%", minHeight:92, borderRadius:10, flexShrink:0,
+    };
+
+    function SlotCard({ card }) {
+      if (!card) {
+        return (
+          <div style={{
+            ...slotBase,
+            background:"rgba(255,255,255,0.02)",
+            border:"2px dashed rgba(255,255,255,0.1)",
+            display:"flex", alignItems:"center", justifyContent:"center",
+            color:"#455a64", fontSize:"0.78rem",
+          }}>ID不明</div>
+        );
+      }
+      const rc = RARE_COLORS[card.rare] || "#78909c";
+      const rb = RARE_BG[card.rare] || "#1a1a2e";
+      const rBorder = RARE_BORDER[card.rare] || "#546e7a";
+      return (
+        <div style={{
+          ...slotBase,
+          background: `linear-gradient(135deg, ${rb} 0%, #1a1a2e 100%)`,
+          border: `2px solid ${rBorder}`,
+          display:"flex", flexDirection:"column",
+          padding:"10px 12px 9px", gap:3,
+          position:"relative", overflow:"hidden",
+        }}>
+          <div style={{
+            position:"absolute", top:6, right:8,
+            fontSize:"0.6rem", fontWeight:800,
+            color: rc, background: rc + "22",
+            padding:"2px 6px", borderRadius:3,
+          }}>{RARE_MAP[card.rare] || "?"}</div>
+          <div style={{
+            fontSize:"0.84rem", fontWeight:700, color:"#eceff1",
+            lineHeight:1.25, paddingRight:38,
+            overflow:"hidden", textOverflow:"ellipsis",
+            display:"-webkit-box", WebkitLineClamp:2, WebkitBoxOrient:"vertical",
+          }}>{card.name}</div>
+          <div style={{ display:"flex", gap:10, marginTop:1 }}>
+            <div style={{ fontSize:"0.7rem" }}>
+              <span style={{ color:"#66bb6a", fontWeight:700 }}>HP </span>
+              <span style={{ color:"#a5d6a7", fontWeight:600 }}>{card.hp}</span>
+            </div>
+            <div style={{ fontSize:"0.7rem" }}>
+              <span style={{ color:"#ef5350", fontWeight:700 }}>pow </span>
+              <span style={{ color:"#ef9a9a", fontWeight:600 }}>{card.str}</span>
+            </div>
+          </div>
+          {card.nsName && (
+            <div style={{
+              marginTop:3, borderTop:`1px solid ${rBorder}44`, paddingTop:4,
+            }}>
+              <div style={{
+                fontSize:"0.58rem", color:"#4fc3f7", fontWeight:700,
+                display:"flex", alignItems:"center", gap:5, flexWrap:"wrap",
+              }}>
+                <span style={{ minWidth:0, overflow:"hidden", textOverflow:"ellipsis" }}>
+                  スキル: {card.nsName}
+                </span>
+                {card.needCount && (
+                  <span style={{
+                    color:"#ffcc80", background:"rgba(255,183,77,0.15)",
+                    padding:"1px 5px", borderRadius:3, fontSize:"0.55rem", fontWeight:700,
+                    flexShrink:0,
+                  }}>{card.needCount}</span>
+                )}
+              </div>
+              {card.nsDetail && (
+                <div style={{
+                  fontSize:"0.56rem", color:"#90a4ae", lineHeight:1.4, marginTop:1,
+                }}>{card.nsDetail}</div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function Stat({ label, value, color }) {
+      return (
+        <div style={{ fontSize:"0.78rem" }}>
+          <span style={{ color, fontWeight:700 }}>{label} </span>
+          <span style={{ color:"#eceff1", fontWeight:600 }}>{value}</span>
+        </div>
+      );
+    }
+
+    function PartyViewer({ cardMap }) {
+      const [input, setInput] = useState(() => storage.get(PARTY_KEY, ""));
+      const [zoomMode, setZoomMode] = useState(false);
+      const inputRef = useRef(null);
+
+      useEffect(() => { storage.set(PARTY_KEY, input); }, [input]);
+
+      const ids = useMemo(() =>
+        input.trim()
+          ? input.split(/[,、\s]+/).map((s) => parseInt(s.trim(), 10)).filter((n) => !isNaN(n))
+          : [],
+        [input]
+      );
+      const cards = useMemo(() => ids.map((id) => cardMap[id] || null), [ids, cardMap]);
+
+      const rows = useMemo(() => {
+        const r = [];
+        if (cards.length > 0) r.push(cards.slice(0, 1));
+        if (cards.length > 1) r.push(cards.slice(1, 3));
+        if (cards.length > 3) r.push(cards.slice(3, 6));
+        for (let i = 6; i < cards.length; i += 3) r.push(cards.slice(i, i + 3));
+        return r;
+      }, [cards]);
+
+      const totals = useMemo(() => ({
+        hp: cards.reduce((s, c) => s + (c ? parseInt(c.hp) || 0 : 0), 0),
+        str: cards.reduce((s, c) => s + (c ? parseInt(c.str) || 0 : 0), 0),
+        hits: cards.filter((c) => c).length,
+        misses: cards.filter((c) => !c).length,
+      }), [cards]);
+
+      return (
+        <div style={{ flex:1, minHeight:0, display:"flex", flexDirection:"column", color:"#e0e0e0" }}>
+          <div style={{
+            background: "linear-gradient(90deg, rgba(102,187,106,0.12) 0%, rgba(76,175,80,0.08) 100%)",
+            borderBottom: "1px solid rgba(102,187,106,0.2)",
+            padding: "16px 0 12px", textAlign: "center", flexShrink: 0,
+          }}>
+            <h1 style={{
+              margin:0, fontSize:"1.25rem", fontWeight:700,
+              background:"linear-gradient(90deg, #81c784, #aed581)",
+              WebkitBackgroundClip:"text", WebkitTextFillColor:"transparent",
+              letterSpacing:"0.04em",
+            }}>英語物語 ステージ検索</h1>
+            <p style={{ margin:"3px 0 0", fontSize:"0.72rem", color:"#90a4ae" }}>
+              IDをカンマ区切り入力 → パーティ編成プレビュー
+            </p>
+          </div>
+
+          <div style={{ flex:1, minHeight:0, overflowY:"auto", WebkitOverflowScrolling:"touch" }}>
+            <div style={{ maxWidth:720, width:"100%", margin:"0 auto", padding:"14px 12px 16px" }}>
+              <div style={{ position:"relative", marginBottom:12 }}>
+                <textarea
+                  ref={inputRef} value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder="例: 149, 311, 476, 625"
+                  autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+                  rows={2}
+                  style={{
+                    width:"100%", padding:"10px 38px 10px 12px",
+                    fontSize:"16px",
+                    border:"1px solid rgba(102,187,106,0.3)", borderRadius:10,
+                    background:"rgba(255,255,255,0.06)", color:"#fff", outline:"none",
+                    resize:"vertical", minHeight:56,
+                    fontFamily:"inherit", lineHeight:1.4,
+                  }}
+                />
+                {input && (
+                  <button onClick={() => { setInput(""); inputRef.current?.focus(); }}
+                    aria-label="入力クリア"
+                    style={{
+                      position:"absolute", right:8, top:8,
+                      background:"rgba(255,255,255,0.1)", border:"none", borderRadius:"50%",
+                      width:26, height:26, color:"#aaa", fontSize:"1rem",
+                      display:"flex", alignItems:"center", justifyContent:"center",
+                    }}>×</button>
+                )}
+              </div>
+
+              {ids.length > 0 && (
+                <div style={{
+                  display:"flex", gap:8, marginBottom:14,
+                  padding:"10px 12px",
+                  background:"rgba(255,255,255,0.04)",
+                  border:"1px solid rgba(255,255,255,0.08)",
+                  borderRadius:8, flexWrap:"wrap", rowGap:6,
+                }}>
+                  <Stat label="認識" value={totals.hits} color="#81c784" />
+                  {totals.misses > 0 && <Stat label="不明" value={totals.misses} color="#e57373" />}
+                  <div style={{ flex:1 }} />
+                  <Stat label="HP合計" value={totals.hp.toLocaleString()} color="#66bb6a" />
+                  <Stat label="pow合計" value={totals.str.toLocaleString()} color="#ef5350" />
+                </div>
+              )}
+
+              {ids.length > 0 && (
+                <div style={{
+                  display:"flex", flexDirection:"column",
+                  gap: zoomMode ? 14 : 10, alignItems:"stretch",
+                }}>
+                  {rows.map((row, ri) => (
+                    <div key={ri} style={{
+                      display:"grid",
+                      gridTemplateColumns: `repeat(${row.length}, 1fr)`,
+                      gap:8,
+                    }}>
+                      {row.map((c, ci) => <SlotCard key={`${ri}-${ci}`} card={c} />)}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {ids.length > 0 && (
+                <div style={{ marginTop:16, textAlign:"center" }}>
+                  <button onClick={() => setZoomMode((v) => !v)} style={{
+                    background: zoomMode ? "rgba(255,255,255,0.06)" : "rgba(102,187,106,0.15)",
+                    border: zoomMode ? "1px solid rgba(255,255,255,0.15)" : "1px solid rgba(102,187,106,0.35)",
+                    borderRadius:8, padding:"8px 22px",
+                    color: zoomMode ? "#b0bec5" : "#a5d6a7",
+                    fontSize:"0.82rem", fontWeight:700,
+                  }}>{zoomMode ? "通常表示に戻す" : "間隔を広げる"}</button>
+                </div>
+              )}
+
+              {ids.length === 0 && (
+                <div style={{ textAlign:"center", padding:"48px 16px", color:"#546e7a" }}>
+                  <div style={{ fontSize:"2.2rem", marginBottom:10, opacity:0.5 }}>⚔️</div>
+                  <div style={{ fontSize:"0.85rem", lineHeight:1.8 }}>
+                    IDをカンマ区切りで入力すると<br/>パーティ編成を表示します<br/>
+                    <span style={{ fontSize:"0.74rem", color:"#455a64" }}>
+                      「カード検索」モードで集めたIDをここに貼り付け
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    /* =====================================================
+     *  YuruNameSearch component (ゆる名検索)
+     *  ID または カード名(部分一致)で検索 → 詳細表示
+     * ===================================================== */
+    const YURU_KEY = "yuruSearch:query";
+
+    const ATTR_MAP = {
+      "1": { label: "火",   color: "#e05030" },
+      "2": { label: "水",   color: "#3a9ad9" },
+      "3": { label: "風",   color: "#4caf74" },
+      "4": { label: "火水", color: "#c07030" },
+      "5": { label: "水風", color: "#30a0a0" },
+      "6": { label: "風火", color: "#80a030" },
+      "7": { label: "白",   color: "#c0c0c0" },
+    };
+
+    const RARE_MAP_YURU = {
+      "N":   { color: "#78909c", bg: "#1a2a2f" },
+      "R":   { color: "#42a5f5", bg: "#0d1e35" },
+      "CR":  { color: "#26c6da", bg: "#0a2030" },
+      "ZR":  { color: "#ab47bc", bg: "#1e0d2a" },
+      "MZR": { color: "#ef5350", bg: "#2a0d0d" },
+      "伝説": { color: "#ffa726", bg: "#2a1a00" },
+    };
+
+    function useYuruCardData() {
+      const [data, setData] = useState({ cards: null, error: null });
+      useEffect(() => {
+        let alive = true;
+        const load = async () => {
+          if (_decrypted.yuruObj) return _decrypted.yuruObj;
+          const r = await fetch("./cards-yuru.json");
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          return await r.json();
+        };
+        load()
+          .then((cards) => { if (alive) setData({ cards, error: null }); })
+          .catch((err) => { if (alive) setData({ cards: null, error: err.message }); });
+        return () => { alive = false; };
+      }, []);
+      return data;
+    }
+
+    function YuruCardDetail({ card }) {
+      const attr = ATTR_MAP[card.a] || { label: card.a, color: "#aaa" };
+      const rare = RARE_MAP_YURU[card.r] || { color: "#aaa", bg: "#222" };
+      return (
+        <div style={{
+          background: rare.bg,
+          border: `1px solid ${rare.color}44`,
+          borderRadius: 16,
+          padding: "20px 22px",
+          width: "100%", maxWidth: 380,
+          boxShadow: `0 0 32px ${rare.color}22`,
+        }}>
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 16 }}>
+            <div>
+              <span style={{ fontSize: 11, color: "#546e8a" }}>ID: {card.id}</span>
+              <div style={{ fontSize: 20, fontWeight: "bold", color: "#e8eaf6", marginTop: 2, lineHeight: 1.3 }}>{card.n}</div>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6, flexShrink: 0, marginLeft: 8 }}>
+              <span style={{
+                fontSize: 12, fontWeight: "bold", color: rare.color,
+                background: `${rare.color}22`, border: `1px solid ${rare.color}55`,
+                borderRadius: 6, padding: "2px 10px",
+              }}>{card.r}</span>
+              <span style={{
+                fontSize: 13, fontWeight: "bold", color: attr.color,
+                background: `${attr.color}22`, border: `1px solid ${attr.color}55`,
+                borderRadius: 6, padding: "2px 10px",
+              }}>{attr.label}</span>
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 18 }}>
+            {[["コスト", card.c, "#7986cb"], ["HP(完凸)", card.h, "#4caf74"], ["STR(完凸)", card.s, "#ef5350"]].map(([label, val, color]) => (
+              <div key={label} style={{
+                background: "#0a0f1e", borderRadius: 10,
+                padding: "10px 6px", textAlign: "center",
+                border: `1px solid ${color}33`,
+              }}>
+                <div style={{ fontSize: 10, color: "#546e8a", marginBottom: 4 }}>{label}</div>
+                <div style={{ fontSize: 17, fontWeight: "bold", color }}>{val}</div>
+              </div>
+            ))}
+          </div>
+
+          <div style={{ marginBottom: 14 }}>
+            <div style={{ fontSize: 11, color: "#7986cb", marginBottom: 4, letterSpacing: 1 }}>▶ リーダースキル</div>
+            <div style={{ fontSize: 13, color: "#c5cae9", lineHeight: 1.6, background: "#0a0f1e", borderRadius: 8, padding: "10px 12px" }}>
+              {card.l || "―"}
+            </div>
+          </div>
+
+          <div>
+            <div style={{ fontSize: 11, color: "#f06090", marginBottom: 4, letterSpacing: 1 }}>
+              ▶ ノーマルスキル
+              {card.k && <span style={{ marginLeft: 8, color: "#ef9a9a", fontSize: 10 }}>NSカウント: {card.k}</span>}
+            </div>
+            <div style={{ fontSize: 13, color: "#c5cae9", lineHeight: 1.6, background: "#0a0f1e", borderRadius: 8, padding: "10px 12px" }}>
+              {card.ns || "―"}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function YuruNameSearch() {
+      const data = useYuruCardData();
+      const [query, setQuery] = useState(() => storage.get(YURU_KEY, ""));
+      const [card, setCard] = useState(null);
+      const [results, setResults] = useState(null);
+      const [error, setError] = useState("");
+
+      useEffect(() => { storage.set(YURU_KEY, query); }, [query]);
+
+      const search = (q) => {
+        const raw = (q || "").trim();
+        if (!raw) { setCard(null); setResults(null); setError(""); return; }
+        if (!data.cards) { setError("読み込み中..."); return; }
+
+        // 数字のみ → ID検索
+        if (/^\d+$/.test(raw)) {
+          const c = data.cards[raw];
+          if (!c) { setCard(null); setResults(null); setError(`ID ${raw} は存在しません`); }
+          else { setCard({ id: raw, ...c }); setResults(null); setError(""); }
+          return;
+        }
+
+        // それ以外 → 名前部分一致検索
+        const lower = raw.toLowerCase();
+        const hits = Object.entries(data.cards)
+          .filter(([, v]) => v.n.toLowerCase().includes(lower))
+          .map(([id, v]) => ({ id, ...v }));
+
+        if (hits.length === 0) {
+          setCard(null); setResults(null);
+          setError(`"${raw}" に一致するカードが見つかりません`);
+        } else if (hits.length === 1) {
+          setCard(hits[0]); setResults(null); setError("");
+        } else {
+          setCard(null); setResults(hits); setError("");
+        }
+      };
+
+      if (data.error) {
+        return (
+          <div style={{
+            display:"flex", flex:1, alignItems:"center", justifyContent:"center",
+            padding:24, textAlign:"center", color:"#ef9a9a", flexDirection:"column", gap:10,
+          }}>
+            <div style={{ fontSize:"1.05rem", fontWeight:700 }}>データ読み込みエラー</div>
+            <div style={{ fontSize:"0.82rem", color:"#90a4ae" }}>{data.error}</div>
+            <div style={{ fontSize:"0.75rem", color:"#78909c" }}>
+              cards-yuru.json が同じ場所に置かれているか確認してください
+            </div>
+          </div>
+        );
+      }
+
+      return (
+        <div style={{
+          flex: 1, minHeight: 0, overflowY: "auto",
+          color: "#e8eaf6",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          padding: "20px 16px 24px",
+        }}>
+          <h1 style={{ fontSize: 18, letterSpacing: 4, color: "#7986cb", marginBottom: 6, fontWeight: 300, marginTop: 4 }}>
+            ゆる名検索
+          </h1>
+          <p style={{ fontSize: 11, color: "#455a8a", marginBottom: 6 }}>
+            {data.cards ? `${Object.keys(data.cards).length} 枚読み込み済み` : "データ読み込み中..."}
+          </p>
+          <p style={{ fontSize: 11, color: "#37475f", marginBottom: 16 }}>
+            ID または カード名（部分一致）で検索
+          </p>
+
+          <div style={{ display: "flex", gap: 8, marginBottom: 8, width: "100%", maxWidth: 360 }}>
+            <input
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              onKeyDown={e => e.key === "Enter" && search(query)}
+              placeholder="ID または カード名"
+              inputMode="search"
+              style={{
+                flex: 1, padding: "10px 14px",
+                background: "#111827", border: "1px solid #1e3a5f",
+                borderRadius: 8, color: "#e8eaf6", fontSize: 16, outline: "none",
+                minWidth: 0,
+              }}
+            />
+            <button
+              onClick={() => search(query)}
+              style={{
+                padding: "10px 16px",
+                background: "#1e3a6e", border: "none",
+                borderRadius: 8, color: "#7986cb",
+                cursor: "pointer", fontSize: 14, fontWeight: "bold",
+                flexShrink: 0,
+              }}
+            >検索</button>
+          </div>
+
+          {error && <div style={{ color: "#ef5350", fontSize: 13, marginBottom: 16, marginTop: 8 }}>{error}</div>}
+
+          {/* 複数ヒット → リスト表示 */}
+          {results && (
+            <div style={{ width: "100%", maxWidth: 380, marginTop: 12 }}>
+              <p style={{ fontSize: 12, color: "#546e8a", marginBottom: 10 }}>{results.length} 件ヒット — 選択してください</p>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {results.map(c => {
+                  const attr = ATTR_MAP[c.a] || { label: c.a, color: "#aaa" };
+                  const rare = RARE_MAP_YURU[c.r] || { color: "#aaa", bg: "#222" };
+                  return (
+                    <div
+                      key={c.id}
+                      onClick={() => { setCard(c); setResults(null); }}
+                      style={{
+                        display: "flex", alignItems: "center", justifyContent: "space-between",
+                        background: "#111827", border: "1px solid #1e3a5f",
+                        borderRadius: 10, padding: "10px 12px", cursor: "pointer",
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
+                        <span style={{ fontSize: 11, color: "#546e8a", minWidth: 36, flexShrink: 0 }}>#{c.id}</span>
+                        <span style={{ fontSize: 14, color: "#e8eaf6", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.n}</span>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                        <span style={{ fontSize: 11, color: rare.color, background: `${rare.color}22`, borderRadius: 4, padding: "1px 7px" }}>{c.r}</span>
+                        <span style={{ fontSize: 11, color: attr.color, background: `${attr.color}22`, borderRadius: 4, padding: "1px 7px" }}>{attr.label}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 1件ヒット → 詳細表示 */}
+          {card && <div style={{ marginTop: 16, width: "100%", display: "flex", justifyContent: "center" }}><YuruCardDetail card={card} /></div>}
+        </div>
+      );
+    }
+
+    /* =====================================================
+     *  Unlock screen (パスワード入力)
+     * ===================================================== */
+    function UnlockScreen({ onUnlocked }) {
+      const [pwd, setPwd] = useState("");
+      const [busy, setBusy] = useState(false);
+      const [err, setErr] = useState("");
+      const inputRef = useRef(null);
+
+      // 起動時にsessionStorage保存済みパスワードで自動アンロック
+      useEffect(() => {
+        const saved = sessionStorage.getItem(PWD_SESSION_KEY);
+        if (saved) {
+          setBusy(true);
+          unlockAll(saved)
+            .then(() => onUnlocked())
+            .catch(() => {
+              sessionStorage.removeItem(PWD_SESSION_KEY);
+              setBusy(false);
+              setTimeout(() => inputRef.current?.focus(), 0);
+            });
+        } else {
+          setTimeout(() => inputRef.current?.focus(), 0);
+        }
+      }, []);
+
+      const submit = async () => {
+        if (!pwd || busy) return;
+        setBusy(true); setErr("");
+        try {
+          await unlockAll(pwd);
+          sessionStorage.setItem(PWD_SESSION_KEY, pwd);
+          onUnlocked();
+        } catch (e) {
+          setErr("パスワードが違います");
+          setBusy(false);
+          setPwd("");
+          setTimeout(() => inputRef.current?.focus(), 0);
+        }
+      };
+
+      return (
+        <div style={{
+          minHeight:"100dvh",
+          background:"linear-gradient(135deg, #0f0c29 0%, #1a1a2e 40%, #16213e 100%)",
+          display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center",
+          padding:"24px",
+          paddingTop:"env(safe-area-inset-top)",
+          paddingBottom:"env(safe-area-inset-bottom)",
+        }}>
+          <div style={{ fontSize:48, marginBottom:8 }}>🔒</div>
+          <div style={{ fontSize:18, fontWeight:700, color:"#ffb74d", marginBottom:6, letterSpacing:2 }}>
+            英語物語ツール
+          </div>
+          <div style={{ fontSize:12, color:"#90a4ae", marginBottom:28 }}>
+            パスワードを入力してください
+          </div>
+
+          <input
+            ref={inputRef}
+            type="password"
+            value={pwd}
+            onChange={e => setPwd(e.target.value)}
+            onKeyDown={e => e.key === "Enter" && submit()}
+            disabled={busy}
+            placeholder="パスワード"
+            autoComplete="current-password"
+            style={{
+              width:"100%", maxWidth:280,
+              padding:"12px 16px",
+              background:"rgba(255,255,255,0.05)",
+              border:"1px solid rgba(255,183,77,0.25)",
+              borderRadius:10,
+              color:"#e8eaf6",
+              fontSize:16,
+              outline:"none",
+              textAlign:"center",
+              letterSpacing:2,
+            }}
+          />
+
+          <button
+            onClick={submit}
+            disabled={busy || !pwd}
+            style={{
+              marginTop:14,
+              width:"100%", maxWidth:280,
+              padding:"12px",
+              background: busy || !pwd
+                ? "rgba(255,183,77,0.1)"
+                : "linear-gradient(135deg, #ffb74d 0%, #ff7043 100%)",
+              color: busy || !pwd ? "#78909c" : "#1a1a2e",
+              border:"none", borderRadius:10,
+              fontSize:15, fontWeight:700,
+              cursor: busy || !pwd ? "default" : "pointer",
+              opacity: busy ? 0.6 : 1,
+            }}
+          >
+            {busy ? "確認中..." : "アンロック"}
+          </button>
+
+          {err && (
+            <div style={{ marginTop:14, fontSize:13, color:"#ef5350" }}>{err}</div>
+          )}
+        </div>
+      );
+    }
+
+    /* =====================================================
+     *  App (mode switcher)
+     * ===================================================== */
+    const MODES = [
+      { key: "search", label: "カード検索", icon: "🔍" },
+      { key: "stage",  label: "ステージ検索", icon: "⚔️" },
+      { key: "yuru",   label: "ゆる名検索", icon: "🏷️" },
+    ];
+
+    function App() {
+      const [encMode, setEncMode] = useState(null); // null=判定中, true=暗号モード, false=平文モード
+      const [unlocked, setUnlocked] = useState(false);
+
+      // 起動時に暗号化ファイルが存在するか確認
+      useEffect(() => {
+        hasEncryptedData().then((isEnc) => {
+          setEncMode(isEnc);
+          if (!isEnc) setUnlocked(true); // 平文モードなら即アンロック扱い
+        });
+      }, []);
+
+      const data = useCardData(unlocked);
+      const [mode, setMode] = useState(() => storage.get("ui:mode", "search"));
+      useEffect(() => { storage.set("ui:mode", mode); }, [mode]);
+
+      // モード判定中
+      if (encMode === null) return null;
+
+      // 暗号モード & 未アンロック
+      if (encMode && !unlocked) {
+        return <UnlockScreen onUnlocked={() => setUnlocked(true)} />;
+      }
+
+      // ローディング/エラー
+      if (data.error) {
+        return (
+          <div style={{
+            display:"flex", flex:1, alignItems:"center", justifyContent:"center",
+            padding:24, textAlign:"center", color:"#ef9a9a", flexDirection:"column", gap:10,
+          }}>
+            <div style={{ fontSize:"1.1rem", fontWeight:700 }}>データ読み込みエラー</div>
+            <div style={{ fontSize:"0.85rem", color:"#90a4ae" }}>{data.error}</div>
+            <div style={{ fontSize:"0.78rem", color:"#78909c" }}>
+              cards.json が同じ場所に置かれているか確認してください
+            </div>
+          </div>
+        );
+      }
+      if (!data.cards) {
+        // bootオーバーレイが上に乗っているのでnull
+        return null;
+      }
+
+      return (
+        <div style={{
+          minHeight:"100dvh",
+          background:"linear-gradient(135deg, #0f0c29 0%, #1a1a2e 40%, #16213e 100%)",
+          display:"flex", flexDirection:"column",
+          paddingTop:"env(safe-area-inset-top)",
+        }}>
+          <div style={{ flex:1, minHeight:0, display:"flex", flexDirection:"column" }}>
+            {mode === "search" && <CardSearch cards={data.cards} />}
+            {mode === "stage"  && <PartyViewer cardMap={data.map} />}
+            {mode === "yuru"   && <YuruNameSearch />}
+          </div>
+
+          <nav style={{
+            display:"flex",
+            background:"rgba(15,12,41,0.96)",
+            borderTop:"1px solid rgba(255,183,77,0.18)",
+            backdropFilter:"blur(8px)",
+            paddingBottom:"env(safe-area-inset-bottom)",
+            flexShrink:0,
+          }}>
+            {MODES.map((m) => {
+              const active = mode === m.key;
+              return (
+                <button key={m.key} onClick={() => setMode(m.key)} style={{
+                  flex:1,
+                  background: active
+                    ? "linear-gradient(180deg, rgba(255,183,77,0.18) 0%, rgba(255,87,34,0.10) 100%)"
+                    : "transparent",
+                  border:"none",
+                  color: active ? "#ffcc80" : "#90a4ae",
+                  padding:"10px 0 12px",
+                  display:"flex", flexDirection:"column", alignItems:"center", gap:2,
+                  fontSize:"0.78rem", fontWeight: active ? 700 : 500,
+                  transition:"color 0.15s, background 0.15s",
+                  position:"relative",
+                }} aria-pressed={active}>
+                  {active && (
+                    <div style={{
+                      position:"absolute", top:0, left:"20%", right:"20%",
+                      height:2, background:"linear-gradient(90deg, transparent, #ffb74d, transparent)",
+                    }} />
+                  )}
+                  <span style={{ fontSize:"1.15rem", lineHeight:1 }}>{m.icon}</span>
+                  <span>{m.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      );
+    }
+
+    /* =====================================================
+     *  Mount + SW register
+     * ===================================================== */
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+
+    // データロード完了後にbootオーバーレイをフェードアウトさせる為のフック
+    const boot = document.getElementById("boot");
+    const observer = new MutationObserver(() => {
+      // rootに何か描画されたらフェードアウト
+      if (document.getElementById("root").children.length > 0) {
+        boot.classList.add("fade");
+        setTimeout(() => boot.remove(), 350);
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.getElementById("root"), { childList:true, subtree:true });
+    // セーフティ: 5秒経ったら強制的に隠す
+    setTimeout(() => { boot.classList.add("fade"); setTimeout(() => boot.remove?.(), 350); }, 5000);
+
+    // Service Worker
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch((err) => {
+          console.warn("SW register failed:", err);
+        });
+      });
+    }
+  </script>
+</body>
+</html>
